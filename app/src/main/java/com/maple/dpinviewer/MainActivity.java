@@ -89,6 +89,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         preferences = getSharedPreferences("preview", MODE_PRIVATE);
         inputWidth = Math.max(1, preferences.getInt("width", 1920));
         inputHeight = Math.max(1, preferences.getInt("height", 1080));
+        desired = state != null && state.getBoolean("previewRequested");
         pendingIsland = getIntent().getBooleanExtra("fromIsland", false);
         smallWindowMode = isInMultiWindowMode();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -162,7 +163,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         MiuixUpdatePrompt updatePrompt = new MiuixUpdatePrompt(this);
         addContentView(updatePrompt, new android.view.ViewGroup.LayoutParams(0, 0));
         releaseUpdates = new ReleaseUpdateChecker(this, updatePrompt);
-        if (smallWindowMode) setWindowFullscreen(true);
+        if (smallWindowMode || state != null && state.getBoolean("windowFullscreen")) setWindowFullscreen(true);
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> {
             if (windowFullscreen) setWindowFullscreen(false);
             else finish();
@@ -328,10 +329,11 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
             case Protocol.CONNECTION:
                 dpAttached = data.getBoolean("attached");
                 if (!dpAttached || !data.getBoolean("active")) {
-                    desired = started = false;
+                    started = false;
                     preview.setForeground(new ColorDrawable(Color.BLACK));
                 }
                 if (!dpAttached) {
+                    desired = false;
                     pendingIsland = false;
                     controls.setSignal("输入参数：等待 DP 信号");
                     showStatus("请先接入 DP 线", false);
@@ -345,6 +347,8 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
     }
 
     private void publishSurface() {
+        // Layout and service callbacks can arrive after onStop; resume only while visible.
+        if (!activityStarted && !isInPictureInPictureMode()) return;
         if (!desired || !connected || !dpAttached || nativeMode) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
         if (video.getVisibility() != View.VISIBLE) { video.setVisibility(View.VISIBLE); return; }
@@ -385,6 +389,11 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         updatePowerSampling();
     }
     @Override protected void onResume() { super.onResume(); publishSurface(); }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("previewRequested", desired);
+        state.putBoolean("windowFullscreen", windowFullscreen);
+        super.onSaveInstanceState(state);
+    }
     @Override public void onMultiWindowModeChanged(boolean multiWindow, Configuration configuration) {
         super.onMultiWindowModeChanged(multiWindow, configuration);
         boolean entering = multiWindow && !smallWindowMode;

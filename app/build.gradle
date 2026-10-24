@@ -11,8 +11,8 @@ android {
         applicationId 'com.maple.dpinviewer'
         minSdk 33
         targetSdk 36
-        versionCode 47
-        versionName '0.4.21'
+        versionCode 48
+        versionName '0.4.22'
     }
     signingConfigs {
         debug {
