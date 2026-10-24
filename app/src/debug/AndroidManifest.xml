@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <application android:label="DP-in窗口显示 Debug" tools:replace="android:label">
+        <provider android:name=".DiagnosticProvider" android:authorities="com.maple.dpinviewer.diagnostics"
+            android:exported="true" />
+    </application>
+</manifest>

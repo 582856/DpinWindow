@@ -29,6 +29,16 @@
 
 ## 编译
 
+### Debug 诊断版
+
+GitHub 预发布中的 `debug` APK 用于排查“Hook 未响应”。覆盖安装后保持原 LSPosed 作用域，先拔出 DP 线，再重新启动米联进程。打开应用点击“重连”，重现问题后点击标题旁的“导出诊断”，选择位置保存 TXT 报告。
+
+报告包含设备型号、系统和相关应用版本、米联初始化阶段、服务绑定及本模块异常。记录保存在本机，通过系统文件选择器由用户导出。若没有目标进程 `HOOK_ATTACH` 记录，请同时提供 LSPosed 的模块日志。Debug 版与正式版使用相同包名和签名；正式更新入口仍指向最新正式 Release。
+
+Debug 构建命令为 `./gradlew :app:assembleDebug`，输出位于 `app/build/outputs/apk/debug/app-debug.apk`。
+
+### Release 构建
+
 使用 JDK 17、Android SDK platform 37 / build-tools 36.0.0 和 Gradle 9.3.1。界面依赖 [Miuix 0.9.3](https://github.com/compose-miuix-ui/miuix)。
 
 签名后 APK 输出到 `dist/DpinWindow-<version>.apk`；R8 映射表位于 `app/build/outputs/mapping/release/mapping.txt`。

@@ -21,13 +21,18 @@ public final class DpinModule extends XposedModule {
     private static final String TAG = "DpinViewerHook";
     private static final AtomicBoolean INSTALLED = new AtomicBoolean();
     private String process;
+    private DebugHookHealth health;
 
     @Override public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
         process = param.getProcessName();
+        if (BuildConfig.DEBUG) log(Log.INFO, "DpinDebug", "MODULE_LOADED version="
+                + BuildConfig.VERSION_NAME + " process=" + process);
     }
 
     @Override public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
         boolean recorder = RecorderEchoHook.TARGET.equals(param.getPackageName());
+        if (BuildConfig.DEBUG && (recorder || Protocol.TARGET.equals(param.getPackageName())))
+            log(Log.INFO, "DpinDebug", "PACKAGE_LOADED package=" + param.getPackageName() + " process=" + process);
         if ((!Protocol.TARGET.equals(param.getPackageName()) && !recorder)
                 || !(param.getPackageName().equals(process)
                 || (recorder && (RecorderEchoHook.TARGET + ":core").equals(process)))) return;
@@ -37,20 +42,35 @@ public final class DpinModule extends XposedModule {
                 Object result = chain.proceed();
                 if (INSTALLED.compareAndSet(false, true)) {
                     Context context = (Context) chain.getArg(0);
-                    if (recorder) RecorderEchoHook.install(this, context);
-                    else install(context);
+                    if (recorder) {
+                        DebugLog.record(context, "HOOK_ATTACH recorder process=" + process);
+                        RecorderEchoHook.install(this, context);
+                    } else {
+                        if (BuildConfig.DEBUG) {
+                            try { health = new DebugHookHealth(this, context); }
+                            catch (Throwable error) { DebugLog.record(context, "HEALTH_INIT_FAILED", error); }
+                        }
+                        install(context);
+                    }
                 }
                 return result;
             });
             Log.i(TAG, "Application.attach hook installed");
-        } catch (Throwable error) { Log.e(TAG, "attach hook failed", error); }
+        } catch (Throwable error) {
+            Log.e(TAG, "attach hook failed", error);
+            if (BuildConfig.DEBUG) log(Log.ERROR, "DpinDebug", "ATTACH_HOOK_FAILED", error);
+        }
     }
+
+    private void stage(String value) { if (health != null) health.stage(value); }
 
     private void install(Context context) {
         try {
             // Resolve business classes only after attach, through the target app loader.
             ClassLoader loader = context.getClassLoader();
+            stage("米联版本与基础类");
             DpinBridge bridge = new DpinBridge(context, loader);
+            stage("原厂 Pro 与状态类");
             Class<?> display = loader.loadClass("com.milink.dpin.ui.display.DisplayModeActivity");
             hook(display.getDeclaredMethod("onCreate", Bundle.class)).intercept(chain -> {
                 bridge.enterPro();
@@ -72,6 +92,7 @@ public final class DpinModule extends XposedModule {
                         if (chain.getArg(0) != null) bridge.replayProSignal();
                         return result;
                     });
+            stage("预览服务绑定");
             Method bind = loader.loadClass(Protocol.SERVICE).getDeclaredMethod("onBind", Intent.class);
             hook(bind).intercept(chain -> {
                 Intent intent = (Intent) chain.getArg(0);
@@ -79,6 +100,7 @@ public final class DpinModule extends XposedModule {
                         ? bridge.messenger.getBinder() : chain.proceed();
             });
 
+            stage("DP 信号与 USB 事件");
             Class<?> manager = loader.loadClass("com.milink.dpin.hardware.bridge.BridgeManager");
             // Repeated MIPI restarts can make the driver report corrupt input timings.
             for (Method method : manager.getDeclaredMethods()) {
@@ -120,6 +142,7 @@ public final class DpinModule extends XposedModule {
                 return result;
             });
 
+            stage("相机与采集回调");
             Method openCamera = CameraManager.class.getDeclaredMethod("openCamera", String.class,
                     CameraDevice.StateCallback.class, Handler.class);
             hook(openCamera).intercept(chain -> {
@@ -147,6 +170,7 @@ public final class DpinModule extends XposedModule {
                 return chain.proceed();
             });
             bridge.installDiagnostics(this, loader);
+            stage("音频控制类");
             Class<?> audioController = loader.loadClass(bridge.updatedVersion() ? "da.b" : "m7.b");
             AtomicBoolean sharedAudio = new AtomicBoolean();
             // The native state machine requires success, but preview must not interrupt other media.
@@ -172,6 +196,11 @@ public final class DpinModule extends XposedModule {
             });
             Log.i(TAG, "injected package=" + Protocol.TARGET + " native DP bridge ready");
             Log.i("VectorToastModule", "injected package=" + Protocol.TARGET);
-        } catch (Throwable error) { Log.e(TAG, "DP hook installation failed", error); }
+            if (health != null) health.ready(bridge.messenger);
+        } catch (Throwable error) {
+            Log.e(TAG, "DP hook installation failed", error);
+            if (health != null) health.fail(error);
+            else DebugLog.record(context, "DP_HOOK_FAILED", error);
+        }
     }
 }

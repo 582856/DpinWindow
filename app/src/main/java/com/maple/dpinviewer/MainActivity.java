@@ -4,6 +4,8 @@ import android.Manifest;
 import androidx.activity.ComponentActivity;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.SystemBarStyle;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import android.app.PictureInPictureParams;
 import android.content.ComponentName;
 import android.content.Context;
@@ -53,6 +55,9 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
     private MiuixControls controls;
     private PowerMonitor powerMonitor;
     private ReleaseUpdateChecker releaseUpdates;
+    private ActivityResultLauncher<String> diagnosticExport;
+    private boolean diagnosticFailure;
+    private String lastDebugStatus;
     private FrameLayout previewArea;
     private FrameLayout preview;
     private SurfaceView video;
@@ -64,24 +69,51 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            if (BuildConfig.DEBUG) {
+                try { DebugLog.record(MainActivity.this, "BIND_CONNECTED component=" + name
+                        + " descriptor=" + binder.getInterfaceDescriptor()); }
+                catch (RemoteException error) { DebugLog.record(MainActivity.this, "BIND_DESCRIPTOR_FAILED", error); }
+            }
             server = new Messenger(binder);
             send(Protocol.HELLO, null);
             handler.postDelayed(() -> {
-                if (!connected) showStatus("Hook 未响应：请在 LSPosed 启用本模块并勾选米联，再点重连", true);
+                if (!connected && !diagnosticFailure && server != null && server.getBinder().equals(binder)) {
+                    DebugLog.record(MainActivity.this, "HELLO_TIMEOUT after=4000ms");
+                    showStatus(BuildConfig.DEBUG ? "Hook 未响应：请点“导出诊断”保存报告"
+                            : "Hook 未响应：请在 LSPosed 启用本模块并勾选米联，再点重连", true);
+                }
             }, 4000);
         }
         @Override public void onServiceDisconnected(ComponentName name) {
+            DebugLog.record(MainActivity.this, "SERVICE_DISCONNECTED " + name);
             connected = desired = started = false;
             server = null;
             updateControl();
             showStatus("米联连接已断开，点重连", true);
         }
-        @Override public void onBindingDied(ComponentName name) { onServiceDisconnected(name); }
-        @Override public void onNullBinding(ComponentName name) { onServiceDisconnected(name); }
+        @Override public void onBindingDied(ComponentName name) {
+            DebugLog.record(MainActivity.this, "BINDING_DIED " + name);
+            onServiceDisconnected(name);
+        }
+        @Override public void onNullBinding(ComponentName name) {
+            DebugLog.record(MainActivity.this, "NULL_BINDING " + name);
+            onServiceDisconnected(name);
+        }
     };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (BuildConfig.DEBUG) {
+            DebugLog.record(this, "APP_OPEN");
+            diagnosticExport = registerForActivityResult(new ActivityResultContracts.CreateDocument("text/plain"), uri -> {
+                if (uri == null) return;
+                try (java.io.OutputStream output = getContentResolver().openOutputStream(uri)) {
+                    if (output == null) throw new java.io.IOException("Cannot open destination");
+                    output.write(DebugLog.report(this).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    showStatus("诊断报告已保存", false);
+                } catch (Exception error) { showStatus("诊断保存失败：" + error.getClass().getSimpleName(), true); }
+            });
+        }
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         EdgeToEdge.enable(this, SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
                 SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT));
@@ -104,7 +136,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         controls = new MiuixControls(this, () -> {
             if (desired) stopPreview();
             else startPreview();
-        }, this::connect, color -> root.setBackgroundColor(color));
+        }, this::connect, color -> root.setBackgroundColor(color), BuildConfig.DEBUG ? this::exportDiagnostics : null);
         powerMonitor = new PowerMonitor(this, controls::setPower);
         root.addView(controls);
         preview = new FrameLayout(this);
@@ -265,6 +297,8 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
 
     private void connect() {
         disconnect();
+        diagnosticFailure = false;
+        DebugLog.record(this, "BIND_ATTEMPT component=" + Protocol.SERVICE);
         connected = started = false;
         updateControl();
         showStatus("正在连接米联 Hook…", false);
@@ -272,14 +306,20 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         try {
             // The visible caller passes camera capability to the bound MiLink process.
             bound = bindService(intent, connection, Context.BIND_AUTO_CREATE | Context.BIND_INCLUDE_CAPABILITIES);
+            DebugLog.record(this, "BIND_RESULT bound=" + bound);
             if (!bound) showStatus("无法绑定米联服务", true);
-        } catch (RuntimeException error) { showStatus(error.toString(), true); }
+        } catch (RuntimeException error) {
+            DebugLog.record(this, "BIND_EXCEPTION", error);
+            showStatus(error.toString(), true);
+        }
     }
 
     private boolean receive(Message message) {
         Bundle data = message.getData();
         switch (message.what) {
             case Protocol.READY:
+                DebugLog.record(this, "HELLO_READY nativePro=" + data.getBoolean("nativePro")
+                        + " attached=" + data.getBoolean("attached"));
                 connected = true;
                 appVolumeSupported = data.getBoolean("appVolume");
                 volumeRegistrationFailed = false;
@@ -291,6 +331,14 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
                         : dpAttached ? data.getString("text") : "请先接入 DP 线", false);
                 if (pendingIsland) startFromIsland();
                 else if (desired) publishSurface();
+                break;
+            case Protocol.DIAGNOSTIC_FAILURE:
+                if (!BuildConfig.DEBUG) break;
+                diagnosticFailure = true;
+                connected = desired = started = false;
+                DebugLog.record(this, "HELLO_INIT_FAILURE " + data.getString("text"));
+                updateControl();
+                showStatus(data.getString("text") + "；请导出诊断报告", true);
                 break;
             case Protocol.STATUS:
                 showStatus(data.getString("text"), data.getBoolean("error"));
@@ -369,6 +417,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         if (data != null) message.setData(data);
         try { server.send(message); }
         catch (RemoteException error) {
+            DebugLog.record(this, "SEND_FAILED what=" + what, error);
             connected = desired = started = false;
             updateControl();
             showStatus("连接已断开，点重连", true);
@@ -498,7 +547,17 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
                 .setSeamlessResizeEnabled(true).build();
     }
     private void showStatus(String text, boolean error) {
+        if (BuildConfig.DEBUG && !java.util.Objects.equals(text, lastDebugStatus)) {
+            DebugLog.record(this, "STATUS error=" + error + " " + text);
+            lastDebugStatus = text;
+        }
         controls.setStatus(text, error);
+    }
+    private void exportDiagnostics() {
+        DebugLog.record(this, "EXPORT_REQUEST connected=" + connected + " bound=" + bound
+                + " desired=" + desired + " started=" + started + " nativePro=" + nativeMode
+                + " attached=" + dpAttached);
+        diagnosticExport.launch("DpinWindow-" + BuildConfig.VERSION_NAME + "-diagnostics.txt");
     }
     private int dp(int size) { return (int) (size * getResources().getDisplayMetrics().density); }
 }

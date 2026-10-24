@@ -34,7 +34,7 @@ import top.yukonga.miuix.kmp.theme.lightColorScheme
 import java.util.function.IntConsumer
 
 class MiuixControls(context: Context, onToggle: Runnable, onReconnect: Runnable,
-    onBackgroundColor: IntConsumer) : FrameLayout(context) {
+    onBackgroundColor: IntConsumer, onDiagnostics: Runnable?) : FrameLayout(context) {
     private var statusText by mutableStateOf("正在连接米联…")
     private var signalText by mutableStateOf("输入参数：等待 DP 信号")
     private var powerText by mutableStateOf("正在采样")
@@ -54,7 +54,12 @@ class MiuixControls(context: Context, onToggle: Runnable, onReconnect: Runnable,
                         .padding(horizontal = 20.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("DP-in窗口显示", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(if (onDiagnostics != null) "DP-in窗口显示 Debug" else "DP-in窗口显示",
+                            fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                        if (onDiagnostics != null) Button(onClick = { onDiagnostics.run() }) { Text("导出诊断") }
+                    }
                     Card(modifier = Modifier.fillMaxWidth(),
                         insideMargin = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
