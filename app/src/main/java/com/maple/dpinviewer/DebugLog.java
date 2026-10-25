@@ -45,7 +45,7 @@ final class DebugLog {
             }
             text.append('\n');
         }
-        text.append("支持的米联版本号：180020201 / 180010202\n");
+        text.append("定位方式：DP 类结构、方法签名、功能字符串与调用关系；已核对 180020201 / 180010202\n");
         text.append("相机权限：").append(context.checkSelfPermission(android.Manifest.permission.CAMERA)
                 == android.content.pm.PackageManager.PERMISSION_GRANTED ? "已授予" : "未授予").append('\n');
         text.append("\n本报告仅包含版本、绑定与模块自身诊断事件；不读取系统全量日志、账号、设备标识或音视频。\n");

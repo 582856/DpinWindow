@@ -8,7 +8,7 @@ if (!$Jdk -or !(Test-Path -LiteralPath "$Jdk\bin\javac.exe")) { throw 'Provide J
 if (!$Sdk -or !(Test-Path -LiteralPath "$Sdk\platforms\android-37\android.jar")) { throw 'Provide Android SDK with platform 37 using -Sdk or ANDROID_HOME' }
 $env:JAVA_HOME = $Jdk
 $env:ANDROID_HOME = $Sdk
-$sdkPath = $Sdk.Replace('\', '/')
+$sdkPath = $Sdk.Replace('\', '/').Replace(':', '\:')
 Set-Content -LiteralPath "$PSScriptRoot\local.properties" -Value "sdk.dir=$sdkPath" -Encoding ascii
 $keyPath = Join-Path $PSScriptRoot 'build-key.jks'
 if (!(Test-Path -LiteralPath $keyPath)) {

@@ -12,6 +12,9 @@ import android.os.Handler;
 import android.os.Bundle;
 import android.util.Log;
 import java.lang.reflect.Method;
+import java.io.File;
+import java.util.ArrayList;
+import com.maple.dpinviewer.DpinMethods.Key;
 import java.util.concurrent.atomic.AtomicBoolean;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
@@ -68,8 +71,17 @@ public final class DpinModule extends XposedModule {
         try {
             // Resolve business classes only after attach, through the target app loader.
             ClassLoader loader = context.getClassLoader();
-            stage("米联版本与基础类");
-            DpinBridge bridge = new DpinBridge(context, loader);
+            stage("DP 结构定位");
+            var info = context.getApplicationInfo();
+            var apks = new ArrayList<File>();
+            apks.add(new File(info.sourceDir));
+            if (info.splitSourceDirs != null)
+                for (String path : info.splitSourceDirs) apks.add(new File(path));
+            DpinMethods symbols = new DpinMethods(apks);
+            symbols.resolve(loader);
+            if (BuildConfig.DEBUG)
+                for (Key key : Key.values()) DebugLog.record(context, "STRUCTURE " + key + "=" + symbols.reference(key));
+            DpinBridge bridge = new DpinBridge(context, loader, symbols);
             stage("原厂 Pro 与状态类");
             Class<?> display = loader.loadClass("com.milink.dpin.ui.display.DisplayModeActivity");
             hook(display.getDeclaredMethod("onCreate", Bundle.class)).intercept(chain -> {
@@ -81,12 +93,11 @@ public final class DpinModule extends XposedModule {
                 bridge.exitPro();
                 return result;
             });
-            Class<?> dpState = loader.loadClass(bridge.updatedVersion() ? "ba.a" : "k7.a");
-            hook(dpState.getDeclaredMethod("n")).intercept(chain -> {
+            hook(symbols.get(Key.STATE_START)).intercept(chain -> {
                 bridge.enterPro();
                 return chain.proceed();
             });
-            hook(dpState.getDeclaredMethod("j", loader.loadClass(bridge.updatedVersion() ? "vq.r" : "fm.r")))
+            hook(symbols.get(Key.STATE_CALLBACK))
                     .intercept(chain -> {
                         Object result = chain.proceed();
                         if (chain.getArg(0) != null) bridge.replayProSignal();
@@ -101,22 +112,14 @@ public final class DpinModule extends XposedModule {
             });
 
             stage("DP 信号与 USB 事件");
-            Class<?> manager = loader.loadClass("com.milink.dpin.hardware.bridge.BridgeManager");
             // Repeated MIPI restarts can make the driver report corrupt input timings.
-            for (Method method : manager.getDeclaredMethods()) {
-                Class<?>[] types = method.getParameterTypes();
-                if (types.length != 6 || method.getReturnType() != void.class) continue;
-                boolean integers = true;
-                for (Class<?> type : types) integers &= type == int.class;
-                if (!integers) continue;
-                hook(method).intercept(chain -> {
-                    Object result = chain.proceed();
-                    int[] values = new int[6];
-                    for (int i = 0; i < values.length; i++) values[i] = (Integer) chain.getArg(i);
-                    bridge.signal(values);
-                    return result;
-                });
-            }
+            hook(symbols.get(Key.SIGNAL)).intercept(chain -> {
+                Object result = chain.proceed();
+                int[] values = new int[6];
+                for (int i = 0; i < values.length; i++) values[i] = (Integer) chain.getArg(i);
+                bridge.signal(values);
+                return result;
+            });
 
             Method usb = loader.loadClass("com.milink.dpin.hardware.usb.UsbBroadcastReceiver")
                     .getDeclaredMethod("onReceive", Context.class, Intent.class);
@@ -126,9 +129,7 @@ public final class DpinModule extends XposedModule {
                         && "miui.intent.action.ACTION_USB_DP_IN_STATE_CHANGED".equals(intent.getAction())) {
                     int state = intent.getIntExtra("miui.intent.extra.EXTRA_USB_DP_IN_STATE", -1);
                     // Keep native unplug deduplication in sync while preview consumes the event.
-                    Method remember = chain.getThisObject().getClass().getDeclaredMethod("k", int.class);
-                    remember.setAccessible(true);
-                    remember.invoke(chain.getThisObject(), state);
+                    symbols.call(Key.USB_REMEMBER, chain.getThisObject(), state);
                     bridge.usb(state);
                     bridge.island.usb(state);
                     return null;
@@ -171,10 +172,9 @@ public final class DpinModule extends XposedModule {
             });
             bridge.installDiagnostics(this, loader);
             stage("音频控制类");
-            Class<?> audioController = loader.loadClass(bridge.updatedVersion() ? "da.b" : "m7.b");
             AtomicBoolean sharedAudio = new AtomicBoolean();
             // The native state machine requires success, but preview must not interrupt other media.
-            hook(audioController.getDeclaredMethod("e")).intercept(chain -> {
+            hook(symbols.get(Key.FOCUS_REQUEST)).intercept(chain -> {
                 if (bridge.ownsDp && !bridge.nativePro) {
                     sharedAudio.set(true);
                     Log.i(TAG, "preview audio: shared playback, no focus or call mode request");
@@ -183,12 +183,11 @@ public final class DpinModule extends XposedModule {
                 return chain.proceed();
             });
             // A preview request acquired neither focus nor a mode owner, so it has nothing to restore.
-            hook(audioController.getDeclaredMethod("b")).intercept(chain -> {
+            hook(symbols.get(Key.FOCUS_ABANDON)).intercept(chain -> {
                 if (sharedAudio.getAndSet(false)) return null;
                 return chain.proceed();
             });
-            Class<?> audio = loader.loadClass(bridge.updatedVersion() ? "da.c" : "m7.c");
-            hook(audio.getDeclaredMethod("c")).intercept(chain -> {
+            hook(symbols.get(Key.AUDIO_START)).intercept(chain -> {
                 if (bridge.ownsDp && !bridge.nativePro && !bridge.active) return null;
                 Object result = chain.proceed();
                 bridge.audioStarted();

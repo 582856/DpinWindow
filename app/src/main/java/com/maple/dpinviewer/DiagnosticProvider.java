@@ -21,13 +21,13 @@ public final class DiagnosticProvider extends ContentProvider {
             throw new SecurityException("Diagnostic caller rejected");
         try {
             File file = new File(getContext().getFilesDir(), "hook-diagnostics.txt");
-            String previous = file.exists() ? Files.readString(file.toPath(), StandardCharsets.UTF_8) : "";
+            String previous = file.exists() ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "";
             Bundle result = new Bundle();
             if ("append".equals(method) && extras != null) {
                 String event = extras.getString("event", "");
                 if (event.length() > 16000) event = event.substring(0, 16000);
-                Files.writeString(file.toPath(), DiagnosticEvents.append(previous,
-                        java.time.Instant.now() + " uid=" + caller + " " + event), StandardCharsets.UTF_8);
+                Files.write(file.toPath(), DiagnosticEvents.append(previous,
+                        java.time.Instant.now() + " uid=" + caller + " " + event).getBytes(StandardCharsets.UTF_8));
             } else if ("read".equals(method) && owner) result.putString("events", previous);
             else throw new SecurityException("Diagnostic operation rejected");
             return result;

@@ -25,6 +25,7 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.FutureTask;
 import io.github.libxposed.api.XposedModule;
+import com.maple.dpinviewer.DpinMethods.Key;
 
 final class DpinBridge {
     private static final String TAG = "DpinViewerHook";
@@ -40,7 +41,8 @@ final class DpinBridge {
     private volatile boolean replayForPro;
     private final Context context;
     private final ClassLoader loader;
-    private final boolean updated;
+    private final DpinMethods symbols;
+    private final String milinkVersion;
     private final AudioMixFix audioMixFix;
     private Messenger client;
     private IBinder.DeathRecipient deathRecipient;
@@ -78,24 +80,20 @@ final class DpinBridge {
     private int captureGeneration;
     private boolean firstFrame;
 
-    DpinBridge(Context context, ClassLoader loader) throws Exception {
+    DpinBridge(Context context, ClassLoader loader, DpinMethods symbols) throws Exception {
         this.context = context;
         this.loader = loader;
         audioMixFix = new AudioMixFix(context);
-        long version = context.getPackageManager().getPackageInfo(Protocol.TARGET, 0).getLongVersionCode();
-        if (version != 180020201L && version != 180010202L)
-            throw new IllegalStateException("Unsupported MiLink version: " + version);
-        updated = version == 180020201L;
+        this.symbols = symbols;
+        milinkVersion = context.getPackageManager().getPackageInfo(Protocol.TARGET, 0).versionName;
         try { playerVolume = AudioManager.class.getMethod("getPlayerVolume", String.class); }
         catch (NoSuchMethodException error) { Log.w(TAG, "System app volume API unavailable", error); }
         HandlerThread thread = new HandlerThread("DpinPreview");
         thread.start();
         worker = new Handler(thread.getLooper(), this::command);
         messenger = new Messenger(worker);
-        island = new DpinIsland(context, loader, this);
+        island = new DpinIsland(context, this, symbols);
     }
-
-    boolean updatedVersion() { return updated; }
 
     boolean openingCamera() {
         return active && ownsDp && !nativePro && Looper.myLooper() == worker.getLooper();
@@ -165,9 +163,7 @@ final class DpinBridge {
             if (values == null || values[5] != 0 || values[0] <= 0 || values[1] <= 0) return;
             try {
                 // Native start resets its cache, but a continuously powered input may not emit it again.
-                call(singleton(loader.loadClass("com.milink.dpin.hardware.bridge.BridgeManager")),
-                        updated ? "c" : "b", new Class<?>[]{int.class, int.class, int.class,
-                                int.class, int.class, int.class},
+                symbols.call(Key.SIGNAL, symbols.singleton(Key.SIGNAL),
                         values[0], values[1], values[2], values[3], values[4], values[5]);
                 Log.i(TAG, "Handed valid DP signal to Pro: " + values[0] + "x" + values[1] + "@" + values[2]);
             } catch (Exception error) { Log.e(TAG, "Native signal handoff failed", error); }
@@ -175,12 +171,17 @@ final class DpinBridge {
     }
 
     private void onSerial(Runnable callback) throws Exception {
-        Class<?> action = loader.loadClass(updated ? "vq.a" : "fm.a");
+        Class<?> action = symbols.get(Key.SERIAL).getParameterTypes()[0];
         Object fence = Proxy.newProxyInstance(loader, new Class<?>[]{action}, (proxy, method, args) -> {
-            if (method.getName().equals("invoke")) callback.run();
+            if (method.getDeclaringClass() == Object.class) return switch (method.getName()) {
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
+                default -> "DP serial fence";
+            };
+            callback.run();
             return null;
         });
-        call(singleton(loader.loadClass(updated ? "pa.s" : "y7.q")), "h", new Class<?>[]{action}, fence);
+        symbols.call(Key.SERIAL, symbols.singleton(Key.SERIAL), fence);
     }
 
     private void nativeMode() {
@@ -208,7 +209,7 @@ final class DpinBridge {
                 });
                 binder.linkToDeath(deathRecipient, 0);
                 Bundle ready = new Bundle();
-                ready.putString("text", "Hook 已连接 · Camera 5 · " + (updated ? "米联 18.2" : "米联 18.1"));
+                ready.putString("text", "Hook 已连接 · Camera 5 · 米联 " + milinkVersion);
                 ready.putBoolean("nativePro", nativePro);
                 ready.putBoolean("attached", dpAttached);
                 ready.putBoolean("appVolume", playerVolume != null);
@@ -281,9 +282,9 @@ final class DpinBridge {
 
     private void initialize() throws Exception {
         if (camera != null) return;
-        Class<?> state = loader.loadClass(updated ? "ba.a" : "k7.a");
-        call(singleton(state), "f", new Class<?>[]{Context.class}, context.getApplicationContext());
-        Class<?> lifecycleClass = loader.loadClass("com.milink.dpin.core.lifecycle.AppLifecycleManager");
+        Class<?> state = symbols.get(Key.STATE_INIT).getDeclaringClass();
+        symbols.call(Key.STATE_INIT, symbols.singleton(Key.STATE_INIT), context.getApplicationContext());
+        Class<?> lifecycleClass = symbols.get(Key.POWER_ON).getDeclaringClass();
         for (Field field : state.getDeclaredFields()) {
             if (Modifier.isStatic(field.getModifiers()) && field.getType() == lifecycleClass) {
                 field.setAccessible(true);
@@ -292,8 +293,8 @@ final class DpinBridge {
             }
         }
         if (lifecycle == null) throw new IllegalStateException("DP lifecycle unavailable");
-        camera = singleton(loader.loadClass(updated ? "ea.g" : "n7.f"));
-        audio = singleton(loader.loadClass(updated ? "da.c" : "m7.c"));
+        camera = symbols.singleton(Key.CAMERA_OPEN);
+        audio = symbols.singleton(Key.AUDIO_CONNECT);
     }
 
     private void powerOn() throws Exception {
@@ -303,7 +304,7 @@ final class DpinBridge {
         width = height = fps = 0;
         // Native startup also prepares the USB gadget for one-cable DP sources.
         // Preview must skip that preparation: the native relay grabs local input even when disabled.
-        call(lifecycle, "j", new Class<?>[0]);
+        symbols.call(Key.POWER_ON, lifecycle);
         powered = true;
     }
 
@@ -377,11 +378,10 @@ final class DpinBridge {
             if (!valid) return;
             connectAudio();
             if (currentDevice != null && !configuring) {
-                call(camera, "f", new Class<?>[]{int.class}, fps);
+                symbols.call(Key.CAMERA_FPS, camera, fps);
                 configuring = true;
                 firstFrame = true;
-                call(camera, replacingSurface ? "d" : "g",
-                        new Class<?>[]{Surface.class, int.class, int.class}, surface, width, height);
+                symbols.call(replacingSurface ? Key.CAMERA_RECREATE : Key.CAMERA_START, camera, surface, width, height);
                 replacingSurface = false;
             } else if (paused && captureSession != null) resumeCapture();
             return;
@@ -402,7 +402,7 @@ final class DpinBridge {
         firstFrame = true;
         int currentCapture = ++captureGeneration;
         // startCaptureSession reopens a not-yet-opened device; wait for onOpened first.
-        call(camera, "c", new Class<?>[]{Context.class}, context.getApplicationContext());
+        symbols.call(Key.CAMERA_OPEN, camera, context.getApplicationContext());
         status(valid ? "正在配置 DP 视频采集" : "正在连接 DP 视频源", false);
         long before = frameTotal;
         worker.postDelayed(() -> {
@@ -431,7 +431,7 @@ final class DpinBridge {
 
     private void resumeCapture() throws Exception {
         connectAudio();
-        call(audio, "c", new Class<?>[0]);
+        symbols.call(Key.AUDIO_START, audio);
         firstFrame = true;
         captureSession.setRepeatingRequest(previewRequest, frameCallback, worker);
         paused = false;
@@ -443,7 +443,7 @@ final class DpinBridge {
         try {
             audioMixFix.start();
             // Native video starts audio data only after audioConnected has acquired focus.
-            audioConnected = Boolean.TRUE.equals(call(audio, "a", new Class<?>[0]));
+            audioConnected = Boolean.TRUE.equals(symbols.call(Key.AUDIO_CONNECT, audio));
             if (!audioConnected) {
                 audioMixFix.stop();
                 audioStatus("音频焦点申请失败", true);
@@ -479,7 +479,7 @@ final class DpinBridge {
         }
         if (manager.isStreamMute(stream)) volume = 0;
         if (volume == lastDpVolume) return;
-        call(audio, updated ? "l" : "k", new Class<?>[]{int.class}, volume);
+        symbols.call(Key.AUDIO_VOLUME, audio, volume);
         lastDpVolume = volume;
     }
 
@@ -497,7 +497,7 @@ final class DpinBridge {
         } catch (RuntimeException error) { Log.w(TAG, "Volume receiver cleanup failed", error); }
         volumeWatching = false;
         try {
-            if (audio != null && audioConnected) call(audio, "b", new Class<?>[0]);
+            if (audio != null && audioConnected) symbols.call(Key.AUDIO_DISCONNECT, audio);
         } catch (Exception error) { Log.e(TAG, "Audio cleanup failed", error); }
         audioConnected = false;
         // Restore after native DP-off, so its 100ms mute cannot affect other media.
@@ -551,7 +551,7 @@ final class DpinBridge {
                     closeCapture();
                     releaseAudio();
                     if (powered) {
-                        call(lifecycle, "l", new Class<?>[0]);
+                        symbols.call(Key.POWER_OFF, lifecycle);
                     }
                     powered = false;
                     signalStatus = 1;
@@ -596,10 +596,9 @@ final class DpinBridge {
     }
 
     void installDiagnostics(XposedModule module, ClassLoader loader) {
-        String base = updated ? "ea.e" : "n7.d";
-        for (String suffix : new String[]{"$b", "$c"}) {
+        for (String callback : symbols.cameraCallbacks) {
             try {
-                for (Method method : loader.loadClass(base + suffix).getDeclaredMethods()) {
+                for (Method method : DpinMethods.type(callback, loader).getDeclaredMethods()) {
                     if (!method.getName().equals("onError") && !method.getName().equals("onConfigured") && !method.getName().equals("onConfigureFailed")
                             && !method.getName().equals("onDisconnected")) continue;
                     module.hook(method).intercept(chain -> {
@@ -635,8 +634,8 @@ final class DpinBridge {
     private void closeCapture() throws Exception {
         captureGeneration++;
         if (currentDevice != null) retiredDevice = currentDevice;
-        if (audio != null && audioConnected) call(audio, "d", new Class<?>[0]);
-        if (camera != null && (capturing || currentDevice != null)) call(camera, "a", new Class<?>[0]);
+        if (audio != null && audioConnected) symbols.call(Key.AUDIO_STOP, audio);
+        if (camera != null && (capturing || currentDevice != null)) symbols.call(Key.CAMERA_CLOSE, camera);
         if (capturing) {
             // Back-to-back MIPI toggles can report an invalid transient input timing.
             captureAllowedAt = SystemClock.elapsedRealtime() + 1000;
@@ -658,7 +657,7 @@ final class DpinBridge {
             if (captureSession != null) captureSession.stopRepeating();
             else closeCapture();
             paused = true;
-            if (audio != null && audioConnected) call(audio, "d", new Class<?>[0]);
+            if (audio != null && audioConnected) symbols.call(Key.AUDIO_STOP, audio);
         } catch (Throwable error) { Log.e(TAG, "DP cleanup failed", error); }
         releaseAudio();
         // Power cycling the receiver can leave an attached source unable to renegotiate.
@@ -676,7 +675,7 @@ final class DpinBridge {
             if (ownsDp && !nativePro && !dpAttached) {
                 closeCapture();
                 if (powered && !dpAttached) {
-                    call(lifecycle, "l", new Class<?>[0]);
+                    symbols.call(Key.POWER_OFF, lifecycle);
                 }
             }
         } catch (Throwable error) { Log.e(TAG, "DP shutdown failed", error); }
@@ -707,15 +706,6 @@ final class DpinBridge {
         catch (RemoteException error) {
             worker.post(() -> { if (client == target) disconnect(); });
         }
-    }
-
-    private static Object singleton(Class<?> type) throws Exception {
-        for (Field field : type.getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers()) && field.getType() == type) {
-                field.setAccessible(true); return field.get(null);
-            }
-        }
-        throw new NoSuchFieldException(type.getName() + " singleton");
     }
 
     private static Object call(Object target, String name, Class<?>[] types, Object... args) throws Exception {

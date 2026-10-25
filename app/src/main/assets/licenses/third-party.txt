@@ -1,0 +1,8 @@
+DP structural discovery uses dexlib2 2.5.2:
+https://github.com/JesusFreke/smali/tree/v2.5.2
+Its notices and licenses are reproduced in dexlib2-NOTICE.txt.
+
+dexlib2 uses Guava 27.1-android:
+https://github.com/google/guava/tree/v27.1
+Guava is licensed under the Apache License, Version 2.0.
+The full Apache license is included in Apache-2.0.txt.

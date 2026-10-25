@@ -25,7 +25,9 @@
 
 需在 LSPosed 中禁用旧模块，启用新包名并勾选米联作用域。
 
-已适配米联 `18.2.2.1.2609281717`（180020201）和 `18.1.2.2.2608192125`（180010202）。Android 最低版本为 13。升级模块后，业务 Hook 在米联进程下次启动时生效；重载前应先拔出 DP 线，让旧进程正常关闭接收芯片。
+米联入口结合 DP 类结构、参数与返回类型、功能字符串和调用关系定位，在目标进程启动时读取已安装 APK 的 DEX，完成匹配后复用方法引用。结构缺失或匹配到多个候选时显示具体诊断。已核对米联 `18.2.2.1.2609281717`（180020201）和 `18.1.2.2.2608192125`（180010202），其他版本需符合相同结构。Android 最低版本为 13。升级模块后，业务 Hook 在米联进程下次启动时生效；重载前应先拔出 DP 线，让旧进程正常关闭接收芯片。
+
+上述两版米联的原厂签名 APK 可在 [Releases](https://github.com/582856/DpinWindow/releases) 附件中下载。
 
 ## 编译
 
@@ -37,9 +39,13 @@ GitHub 预发布中的 `debug` APK 用于排查“Hook 未响应”。覆盖安�
 
 Debug 构建命令为 `./gradlew :app:assembleDebug`，输出位于 `app/build/outputs/apk/debug/app-debug.apk`。
 
+`tests/DpinMethodsTest.java` 使用上述两版米联 APK 校验入口，并在内存中重命名混淆类和方法，验证定位结果；另检查回调缺失或存在多个候选时的错误报告。测试 APK 保存在本地。
+
 ### Release 构建
 
 使用 JDK 17、Android SDK platform 37 / build-tools 36.0.0 和 Gradle 9.3.1。界面依赖 [Miuix 0.9.3](https://github.com/compose-miuix-ui/miuix)。
+
+DEX 结构解析使用 [dexlib2 2.5.2](https://github.com/JesusFreke/smali)（BSD 3-Clause）。
 
 签名后 APK 输出到 `dist/DpinWindow-<version>.apk`；R8 映射表位于 `app/build/outputs/mapping/release/mapping.txt`。
 

@@ -1,5 +1,7 @@
 package com.maple.dpinviewer;
 
+import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -8,9 +10,9 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.util.Log;
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
+import com.maple.dpinviewer.DpinMethods.Key;
 import org.json.JSONObject;
 
 final class DpinIsland {
@@ -18,14 +20,14 @@ final class DpinIsland {
     private static final int PREVIEW_ID = 20046;
     private static final String OPEN = Protocol.APP + ".OPEN_PREVIEW";
     private final Context context;
-    private final ClassLoader loader;
+    private final DpinMethods symbols;
     private final DpinBridge bridge;
     private final NotificationManager notifications;
     private volatile boolean attached;
 
-    DpinIsland(Context context, ClassLoader loader, DpinBridge bridge) {
+    DpinIsland(Context context, DpinBridge bridge, DpinMethods symbols) {
         this.context = context;
-        this.loader = loader;
+        this.symbols = symbols;
         this.bridge = bridge;
         notifications = context.getSystemService(NotificationManager.class);
         context.registerReceiver(new BroadcastReceiver() {
@@ -38,18 +40,22 @@ final class DpinIsland {
         }, new IntentFilter(OPEN), Context.RECEIVER_EXPORTED);
     }
 
+    // Notifications belong to MiLink; its Context and runtime grant determine permission, not this APK's manifest.
+    @SuppressLint("NotificationPermission")
     void usb(int state) {
         if (state != 0 && state != 1) return;
         attached = state == 1;
         bridge.worker.post(() -> {
             if (!attached) { cancel(); return; }
             if (bridge.nativePro) return;
+            if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    || !notifications.areNotificationsEnabled()) {
+                Log.w(TAG, "MiLink notification permission or notifications disabled; preview island unavailable");
+                return;
+            }
             try {
-                Object osd = singleton(loader.loadClass("com.milink.dpin.ui.osd.OsdManager"));
-                osd.getClass().getDeclaredMethod("k", Context.class).invoke(osd, context);
-                Class<?> builder = loader.loadClass(bridge.updatedVersion() ? "pa.a" : "y7.a");
-                Notification pro = (Notification) builder.getDeclaredMethod("a", Context.class)
-                        .invoke(singleton(builder), context);
+                symbols.call(Key.OSD_INIT, symbols.singleton(Key.OSD_INIT), context);
+                Notification pro = (Notification) symbols.call(Key.ISLAND_BUILD, symbols.singleton(Key.ISLAND_BUILD), context);
                 Notification preview = pro.clone();
                 JSONObject root = new JSONObject(preview.extras.getString("miui.focus.param"));
                 JSONObject params = root.getJSONObject("param_v2");
@@ -87,13 +93,4 @@ final class DpinIsland {
                 .putExtra("fromIsland", true);
     }
 
-    private static Object singleton(Class<?> type) throws Exception {
-        for (Field field : type.getDeclaredFields()) {
-            if (Modifier.isStatic(field.getModifiers()) && field.getType() == type) {
-                field.setAccessible(true);
-                return field.get(null);
-            }
-        }
-        throw new NoSuchFieldException(type.getName());
-    }
 }

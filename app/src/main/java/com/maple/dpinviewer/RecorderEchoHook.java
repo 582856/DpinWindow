@@ -1,6 +1,7 @@
 package com.maple.dpinviewer;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -131,6 +132,8 @@ final class RecorderEchoHook {
 
         Session(Object owner) { this.owner = owner; }
 
+        // This hook uses Screen Recorder's Context and checked RECORD_AUDIO grant, rather than the module's manifest.
+        @SuppressLint("MissingPermission")
         synchronized int read(Object output, int offset, int count) {
             if (closed || failed) return -1;
             if (!previewActive()) { release(); return -1; }

@@ -203,11 +203,9 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         connect();
     }
 
-    @Override public boolean dispatchKeyEvent(KeyEvent event) {
-        int key = event.getKeyCode();
-        if (key == KeyEvent.KEYCODE_VOLUME_UP || key == KeyEvent.KEYCODE_VOLUME_DOWN
-                || key == KeyEvent.KEYCODE_VOLUME_MUTE) {
-            if (event.getAction() == KeyEvent.ACTION_DOWN && !event.isCanceled()
+    @Override public boolean onKeyDown(int key, KeyEvent event) {
+        if (isVolumeKey(key)) {
+            if (!event.isCanceled()
                     && (key != KeyEvent.KEYCODE_VOLUME_MUTE || event.getRepeatCount() == 0)) {
                 // Native DP uses call mode, which overrides the window's suggested volume stream.
                 int direction = key == KeyEvent.KEYCODE_VOLUME_UP ? AudioManager.ADJUST_RAISE
@@ -218,7 +216,16 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
             }
             return true;
         }
-        return super.dispatchKeyEvent(event);
+        return super.onKeyDown(key, event);
+    }
+
+    @Override public boolean onKeyUp(int key, KeyEvent event) {
+        return isVolumeKey(key) || super.onKeyUp(key, event);
+    }
+
+    private static boolean isVolumeKey(int key) {
+        return key == KeyEvent.KEYCODE_VOLUME_UP || key == KeyEvent.KEYCODE_VOLUME_DOWN
+                || key == KeyEvent.KEYCODE_VOLUME_MUTE;
     }
 
     @Override protected void onNewIntent(Intent intent) {

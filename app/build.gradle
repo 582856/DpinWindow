@@ -11,8 +11,8 @@ android {
         applicationId 'com.maple.dpinviewer'
         minSdk 33
         targetSdk 36
-        versionCode 48
-        versionName '0.4.22'
+        versionCode 49
+        versionName '0.4.23'
     }
     signingConfigs {
         debug {
@@ -30,7 +30,7 @@ android {
     buildTypes {
         debug {
             minifyEnabled false
-            versionNameSuffix '-debug.1'
+            versionNameSuffix '-debug.3'
         }
         release {
             minifyEnabled true
@@ -42,6 +42,7 @@ android {
 }
 dependencies {
     compileOnly project(':libxposed-stubs')
+    implementation 'org.smali:dexlib2:2.5.2'
     implementation 'androidx.activity:activity-compose:1.13.0'
     implementation 'top.yukonga.miuix.kmp:miuix-ui-android:0.9.3'
 }
