@@ -1,3 +1,5 @@
+[下载最新版本](https://codeberg.org/jianchen/DpinWindow/releases/latest) · [完整更新记录](CHANGELOG.md)
+
 # DpinWindow
 
 小米平板 DP-in 窗口显示工具。应用名称为 **DP-in窗口显示**，包名为 `com.maple.dpinviewer`，预览界面和现代 LSPosed / Vector 模块集成在同一 APK 中，不修改系统文件。
@@ -27,7 +29,7 @@
 
 米联入口结合 DP 类结构、参数与返回类型、功能字符串和调用关系定位，在目标进程启动时读取已安装 APK 的 DEX，完成匹配后复用方法引用。结构缺失或匹配到多个候选时显示具体诊断。已核对米联 `18.2.2.1.2609281717`（180020201）和 `18.1.2.2.2608192125`（180010202），其他版本需符合相同结构。Android 最低版本为 13。升级模块后，业务 Hook 在米联进程下次启动时生效；重载前应先拔出 DP 线，让旧进程正常关闭接收芯片。
 
-上述两版米联的原厂签名 APK 可在 [Releases](https://github.com/582856/DpinWindow/releases) 附件中下载。
+上述两版米联的原厂签名 APK 可在 [Releases](https://codeberg.org/jianchen/DpinWindow/releases) 附件中下载。
 
 ## 编译
 
