@@ -13,7 +13,7 @@
         <meta-data android:name="xposeddescription" android:value="@string/module_description" />
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
         <service android:name=".AudioMixService" android:exported="true" />
-        <activity android:name=".MainActivity" android:exported="true" android:resizeableActivity="true" android:launchMode="singleTask" android:screenOrientation="userLandscape"
+        <activity android:name=".MainActivity" android:exported="true" android:resizeableActivity="true" android:launchMode="singleTask"
             android:supportsPictureInPicture="true" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets;
 import org.json.JSONObject;
 
 final class ReleaseUpdateChecker {
-    private static final String API = "https://api.github.com/repos/582856/DpinWindow/releases/latest";
+    private static final String API = "https://codeberg.org/api/v1/repos/jianchen/DpinWindow/releases/latest";
     private final Activity activity;
     private final MiuixUpdatePrompt prompt;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -32,7 +32,7 @@ final class ReleaseUpdateChecker {
                 http = (HttpURLConnection) new URL(API).openConnection();
                 http.setConnectTimeout(8000);
                 http.setReadTimeout(8000);
-                http.setRequestProperty("Accept", "application/vnd.github+json");
+                http.setRequestProperty("Accept", "application/json");
                 http.setRequestProperty("User-Agent", "DpinWindow");
                 if (request != generation) return;
                 if (http.getResponseCode() != 200) return;
@@ -47,7 +47,7 @@ final class ReleaseUpdateChecker {
                 if (release.optBoolean("draft") || release.optBoolean("prerelease") || !newer(tag, installed)) return;
                 String notes = release.optString("body", "").trim();
                 String url = release.optString("html_url");
-                if (!url.startsWith("https://github.com/582856/DpinWindow/releases/tag/")) return;
+                if (!url.startsWith("https://codeberg.org/jianchen/DpinWindow/releases/tag/")) return;
                 handler.post(() -> {
                     if (request != generation || activity.isFinishing() || activity.isDestroyed()) return;
                     prompt.showUpdate(tag, notes.isEmpty() ? "此版本未提供更新说明。" : notes, () -> {
@@ -56,7 +56,7 @@ final class ReleaseUpdateChecker {
                     });
                 });
             } catch (Exception error) {
-                // Update checks must not block preview when GitHub is unreachable.
+                // Update checks must not block preview when Codeberg is unreachable.
                 if (request == generation) Log.d("DpinViewer", "Release check unavailable: " + error.getClass().getSimpleName());
             } finally {
                 if (http != null) http.disconnect();

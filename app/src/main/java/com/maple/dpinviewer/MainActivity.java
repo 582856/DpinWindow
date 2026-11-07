@@ -45,6 +45,7 @@ import android.window.OnBackInvokedDispatcher;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import java.util.function.Consumer;
 
 public final class MainActivity extends ComponentActivity implements SurfaceHolder.Callback {
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -61,10 +62,11 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
     private FrameLayout previewArea;
     private FrameLayout preview;
     private SurfaceView video;
+    private DisplayModePanel displayModePanel;
     private AudioTrack volumeRegistration;
     private boolean appVolumeSupported, volumeRegistrationFailed;
     private boolean activityStarted, powerSampling;
-    private boolean bound, connected, desired, started, nativeMode, dpAttached, pendingIsland, windowFullscreen, smallWindowMode;
+    private boolean bound, connected, desired, started, nativeMode, dpAttached, pendingIsland, windowFullscreen, smallWindowMode, stretchMode;
     private int inputWidth = 1920, inputHeight = 1080, generation;
 
     private final ServiceConnection connection = new ServiceConnection() {
@@ -121,6 +123,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         preferences = getSharedPreferences("preview", MODE_PRIVATE);
         inputWidth = Math.max(1, preferences.getInt("width", 1920));
         inputHeight = Math.max(1, preferences.getInt("height", 1080));
+        stretchMode = preferences.getBoolean("stretchMode", false);
         desired = state != null && state.getBoolean("previewRequested");
         pendingIsland = getIntent().getBooleanExtra("fromIsland", false);
         smallWindowMode = isInMultiWindowMode();
@@ -162,12 +165,35 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
                 setWindowFullscreen(!windowFullscreen);
                 return true;
             }
+            @Override public boolean onFling(MotionEvent first, MotionEvent last, float velocityX, float velocityY) {
+                float distance = last.getX() - first.getX();
+                if (distance > dp(72) && Math.abs(distance) > Math.abs(last.getY() - first.getY()) * 1.2f) {
+                    showDisplayModePanel();
+                    return true;
+                }
+                if (distance < -dp(72) && Math.abs(distance) > Math.abs(last.getY() - first.getY()) * 1.2f) {
+                    hideDisplayModePanel();
+                    return true;
+                }
+                return false;
+            }
         });
         video.setOnTouchListener((view, event) -> taps.onTouchEvent(event));
         preview.setOnTouchListener((view, event) -> taps.onTouchEvent(event));
         video.getHolder().setFixedSize(inputWidth, inputHeight);
         video.getHolder().addCallback(this);
         preview.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        displayModePanel = new DisplayModePanel(this,
+                stretch -> {
+                    stretchMode = stretch;
+                    displayModePanel.showStretch(stretch);
+                    preferences.edit().putBoolean("stretchMode", stretch).apply();
+                    fitVideo();
+                }, this::hideDisplayModePanel);
+        displayModePanel.showStretch(stretchMode);
+        displayModePanel.setVisibility(View.GONE);
+        FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(dp(196), -1, Gravity.RIGHT);
+        preview.addView(displayModePanel, panelParams);
         preview.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitVideo());
         previewArea = new FrameLayout(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
@@ -177,7 +203,8 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
                 } else {
                     int width = Math.max(0, MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight());
                     params.width = width;
-                    params.height = (int) Math.round(width * 9d / 16d);
+                    boolean portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+                    params.height = (int) Math.round(width * (portrait ? 16d / 9d : 9d / 16d));
                     heightSpec = MeasureSpec.makeMeasureSpec(params.height + getPaddingTop()
                             + getPaddingBottom(), MeasureSpec.EXACTLY);
                 }
@@ -192,6 +219,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         page.setVerticalScrollBarEnabled(false);
         page.addView(root, new ScrollView.LayoutParams(-1, -2));
         setContentView(page);
+        setPictureInPictureParams(pipParams());
         MiuixUpdatePrompt updatePrompt = new MiuixUpdatePrompt(this);
         addContentView(updatePrompt, new android.view.ViewGroup.LayoutParams(0, 0));
         releaseUpdates = new ReleaseUpdateChecker(this, updatePrompt);
@@ -445,6 +473,12 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         updatePowerSampling();
     }
     @Override protected void onResume() { super.onResume(); publishSurface(); }
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        updatePreviewFrame();
+        setPictureInPictureParams(pipParams());
+        fitVideo();
+    }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("previewRequested", desired);
         state.putBoolean("windowFullscreen", windowFullscreen);
@@ -532,22 +566,45 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         // Match the video area even when the system adds window decorations.
         int width = preview.getWidth(), height = preview.getHeight();
         if (width <= 0 || height <= 0) return;
-        double scale = Math.min((double) width / inputWidth, (double) height / inputHeight);
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) video.getLayoutParams();
-        int fitWidth = (int) Math.round(inputWidth * scale), fitHeight = (int) Math.round(inputHeight * scale);
-        if (windowFullscreen && isInMultiWindowMode() && width - fitWidth <= 1 && height - fitHeight <= 1) {
-            fitWidth = width; fitHeight = height;
+        boolean portraitWindow = height > width;
+        boolean portraitInput = inputHeight > inputWidth;
+        boolean rotate = portraitWindow != portraitInput;
+        video.setRotation(rotate ? 90f : 0f);
+        int fitWidth, fitHeight;
+        if (stretchMode) {
+            fitWidth = rotate ? height : width;
+            fitHeight = rotate ? width : height;
+        } else {
+            double scale = rotate
+                    ? Math.min((double) height / inputWidth, (double) width / inputHeight)
+                    : Math.min((double) width / inputWidth, (double) height / inputHeight);
+            fitWidth = (int) Math.round(inputWidth * scale);
+            fitHeight = (int) Math.round(inputHeight * scale);
         }
         // Do not loop if the system clamps or rejects the same requested size.
         if (params.width == fitWidth && params.height == fitHeight) return;
         params.width = fitWidth; params.height = fitHeight;
         video.setLayoutParams(params);
     }
+
+    private void showDisplayModePanel() {
+        if (displayModePanel == null) return;
+        displayModePanel.setVisibility(View.VISIBLE);
+        displayModePanel.bringToFront();
+    }
+
+    private void hideDisplayModePanel() {
+        if (displayModePanel != null) displayModePanel.setVisibility(View.GONE);
+    }
     private Rational pipRatio() {
-        double ratio = (double) inputWidth / inputHeight;
+        boolean portraitWindow = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+        int width = portraitWindow ? inputHeight : inputWidth;
+        int height = portraitWindow ? inputWidth : inputHeight;
+        double ratio = (double) width / height;
         if (ratio < 1d / 2.39d) return new Rational(100, 239);
         if (ratio > 2.39d) return new Rational(239, 100);
-        return new Rational(inputWidth, inputHeight);
+        return new Rational(width, height);
     }
     private PictureInPictureParams pipParams() {
         return new PictureInPictureParams.Builder().setAspectRatio(pipRatio())
