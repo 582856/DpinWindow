@@ -1,3 +1,5 @@
+[下载最新版本](https://codeberg.org/jianchen/DpinWindow/releases/latest) · [完整更新记录](CHANGELOG.md)
+
 # DpinWindow
 
 小米平板 DP-in 窗口显示工具。应用名称为 **DP-in窗口显示**，包名为 `com.maple.dpinviewer`，预览界面和现代 LSPosed / Vector 模块集成在同一 APK 中，不修改系统文件。
