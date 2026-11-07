@@ -15,8 +15,12 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Outline;
+import android.graphics.SurfaceTexture;
 import android.graphics.drawable.ColorDrawable;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
@@ -34,20 +38,21 @@ import android.view.Gravity;
 import android.view.GestureDetector;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
+import android.view.Surface;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.animation.PathInterpolator;
 import android.window.OnBackInvokedDispatcher;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import java.util.function.Consumer;
 
-public final class MainActivity extends ComponentActivity implements SurfaceHolder.Callback {
+public final class MainActivity extends ComponentActivity implements TextureView.SurfaceTextureListener {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Messenger reply = new Messenger(new Handler(Looper.getMainLooper(), this::receive));
     private Messenger server;
@@ -61,7 +66,10 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
     private String lastDebugStatus;
     private FrameLayout previewArea;
     private FrameLayout preview;
-    private SurfaceView video;
+    private TextureView video;
+    private SurfaceTexture videoTexture;
+    private Surface videoSurface;
+    private int sensorOrientation = 90;
     private DisplayModePanel displayModePanel;
     private AudioTrack volumeRegistration;
     private boolean appVolumeSupported, volumeRegistrationFailed;
@@ -124,6 +132,11 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         inputWidth = Math.max(1, preferences.getInt("width", 1920));
         inputHeight = Math.max(1, preferences.getInt("height", 1080));
         stretchMode = preferences.getBoolean("stretchMode", false);
+        try {
+            Integer orientation = getSystemService(CameraManager.class).getCameraCharacteristics("5")
+                    .get(CameraCharacteristics.SENSOR_ORIENTATION);
+            if (orientation != null) sensorOrientation = orientation;
+        } catch (Exception error) { Log.w("DpinViewer", "DP sensor orientation unavailable", error); }
         desired = state != null && state.getBoolean("previewRequested");
         pendingIsland = getIntent().getBooleanExtra("fromIsland", false);
         smallWindowMode = isInMultiWindowMode();
@@ -145,7 +158,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         preview = new FrameLayout(this);
         preview.setBackgroundColor(Color.BLACK);
         preview.setForeground(new ColorDrawable(Color.BLACK));
-        video = new SurfaceView(this);
+        video = new TextureView(this);
         ViewOutlineProvider outline = new ViewOutlineProvider() {
             @Override public void getOutline(View view, Outline outline) {
                 outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
@@ -157,31 +170,23 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         video.setOutlineProvider(outline);
         video.setClipToOutline(true);
         // Keep the same capture target when the activity is temporarily hidden.
-        if (android.os.Build.VERSION.SDK_INT >= 34)
-            video.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
+        video.setSurfaceTextureListener(this);
         GestureDetector taps = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent event) { return true; }
             @Override public boolean onDoubleTap(MotionEvent event) {
                 setWindowFullscreen(!windowFullscreen);
                 return true;
             }
-            @Override public boolean onFling(MotionEvent first, MotionEvent last, float velocityX, float velocityY) {
-                float distance = last.getX() - first.getX();
-                if (distance > dp(72) && Math.abs(distance) > Math.abs(last.getY() - first.getY()) * 1.2f) {
-                    showDisplayModePanel();
-                    return true;
-                }
-                if (distance < -dp(72) && Math.abs(distance) > Math.abs(last.getY() - first.getY()) * 1.2f) {
-                    hideDisplayModePanel();
-                    return true;
-                }
-                return false;
+            @Override public void onLongPress(MotionEvent event) {
+                showDisplayModePanel();
+            }
+            @Override public boolean onSingleTapConfirmed(MotionEvent event) {
+                hideDisplayModePanel();
+                return true;
             }
         });
         video.setOnTouchListener((view, event) -> taps.onTouchEvent(event));
         preview.setOnTouchListener((view, event) -> taps.onTouchEvent(event));
-        video.getHolder().setFixedSize(inputWidth, inputHeight);
-        video.getHolder().addCallback(this);
         preview.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         displayModePanel = new DisplayModePanel(this,
                 stretch -> {
@@ -189,7 +194,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
                     displayModePanel.showStretch(stretch);
                     preferences.edit().putBoolean("stretchMode", stretch).apply();
                     fitVideo();
-                }, this::hideDisplayModePanel);
+                });
         displayModePanel.showStretch(stretchMode);
         displayModePanel.setVisibility(View.GONE);
         FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(dp(196), -1, Gravity.RIGHT);
@@ -203,8 +208,7 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
                 } else {
                     int width = Math.max(0, MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight());
                     params.width = width;
-                    boolean portrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
-                    params.height = (int) Math.round(width * (portrait ? 16d / 9d : 9d / 16d));
+                    params.height = (int) Math.round(width * 9d / 16d);
                     heightSpec = MeasureSpec.makeMeasureSpec(params.height + getPaddingTop()
                             + getPaddingBottom(), MeasureSpec.EXACTLY);
                 }
@@ -389,7 +393,8 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
                         && (width != inputWidth || height != inputHeight)) {
                     inputWidth = width; inputHeight = height;
                     setPictureInPictureParams(pipParams());
-                    video.getHolder().setFixedSize(width, height);
+                    if (videoTexture != null) videoTexture.setDefaultBufferSize(width, height);
+                    publishSurface();
                     fitVideo();
                 }
                 break;
@@ -435,12 +440,11 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         if (!desired || !connected || !dpAttached || nativeMode) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
         if (video.getVisibility() != View.VISIBLE) { video.setVisibility(View.VISIBLE); return; }
-        SurfaceHolder holder = video.getHolder();
-        if (!holder.getSurface().isValid()) return;
+        if (!video.isAvailable() || videoSurface == null || !videoSurface.isValid()) return;
         Bundle data = new Bundle();
-        data.putParcelable("surface", holder.getSurface());
-        data.putInt("width", holder.getSurfaceFrame().width());
-        data.putInt("height", holder.getSurfaceFrame().height());
+        data.putParcelable("surface", videoSurface);
+        data.putInt("width", inputWidth);
+        data.putInt("height", inputHeight);
         data.putInt("generation", generation);
         send(started ? Protocol.SURFACE : Protocol.START, data);
         started = true;
@@ -459,13 +463,26 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         }
     }
 
-    @Override public void surfaceCreated(SurfaceHolder holder) { generation++; }
-    @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { publishSurface(); }
-    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+    @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
+        if (videoTexture == null) {
+            videoTexture = texture;
+            videoTexture.setDefaultBufferSize(inputWidth, inputHeight);
+            videoSurface = new Surface(videoTexture);
+            generation++;
+        } else if (videoTexture != texture) video.setSurfaceTexture(videoTexture);
+        fitVideo();
+        publishSurface();
+    }
+    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
+        fitVideo();
+    }
+    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
         releaseVolumeRegistration();
         send(Protocol.STOP, null);
         started = false;
+        return false;
     }
+    @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
     @Override protected void onStart() {
         super.onStart();
         activityStarted = true;
@@ -500,7 +517,12 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         releaseVolumeRegistration();
         if (!isInPictureInPictureMode()) { send(Protocol.STOP, null); started = false; }
     }
-    @Override protected void onDestroy() { disconnect(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        disconnect();
+        super.onDestroy();
+        if (videoSurface != null) videoSurface.release();
+        if (videoTexture != null) videoTexture.release();
+    }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(code, permissions, grants);
         if (code == 10 && grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) {
@@ -567,40 +589,59 @@ public final class MainActivity extends ComponentActivity implements SurfaceHold
         int width = preview.getWidth(), height = preview.getHeight();
         if (width <= 0 || height <= 0) return;
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) video.getLayoutParams();
-        boolean portraitWindow = height > width;
-        boolean portraitInput = inputHeight > inputWidth;
-        boolean rotate = portraitWindow != portraitInput;
-        video.setRotation(rotate ? 90f : 0f);
         int fitWidth, fitHeight;
         if (stretchMode) {
-            fitWidth = rotate ? height : width;
-            fitHeight = rotate ? width : height;
+            fitWidth = width;
+            fitHeight = height;
         } else {
-            double scale = rotate
-                    ? Math.min((double) height / inputWidth, (double) width / inputHeight)
-                    : Math.min((double) width / inputWidth, (double) height / inputHeight);
+            double scale = Math.min((double) width / inputWidth, (double) height / inputHeight);
             fitWidth = (int) Math.round(inputWidth * scale);
             fitHeight = (int) Math.round(inputHeight * scale);
         }
         // Do not loop if the system clamps or rejects the same requested size.
-        if (params.width == fitWidth && params.height == fitHeight) return;
-        params.width = fitWidth; params.height = fitHeight;
-        video.setLayoutParams(params);
+        if (params.width != fitWidth || params.height != fitHeight) {
+            params.width = fitWidth; params.height = fitHeight;
+            video.setLayoutParams(params);
+        }
+        int viewWidth = video.getWidth(), viewHeight = video.getHeight();
+        if (viewWidth <= 0 || viewHeight <= 0) return;
+        // DP pixels already have their source orientation; undo Camera2's sensor transform.
+        Matrix transform = new Matrix();
+        transform.setRotate(-sensorOrientation, viewWidth / 2f, viewHeight / 2f);
+        if (sensorOrientation % 180 != 0)
+            transform.postScale((float) viewWidth / viewHeight, (float) viewHeight / viewWidth,
+                    viewWidth / 2f, viewHeight / 2f);
+        video.setTransform(transform);
     }
 
     private void showDisplayModePanel() {
         if (displayModePanel == null) return;
+        displayModePanel.animate().cancel();
+        if (displayModePanel.getVisibility() != View.VISIBLE) {
+            displayModePanel.setAlpha(0f);
+            displayModePanel.setTranslationX(dp(24));
+        }
         displayModePanel.setVisibility(View.VISIBLE);
         displayModePanel.bringToFront();
+        displayModePanel.animate().alpha(1f).translationX(0f).setDuration(220)
+                .setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f))
+                .withEndAction(null).start();
     }
 
     private void hideDisplayModePanel() {
-        if (displayModePanel != null) displayModePanel.setVisibility(View.GONE);
+        if (displayModePanel == null || displayModePanel.getVisibility() != View.VISIBLE) return;
+        displayModePanel.animate().cancel();
+        displayModePanel.animate().alpha(0f).translationX(dp(24)).setDuration(180)
+                .setInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f))
+                .withEndAction(() -> {
+                    displayModePanel.setVisibility(View.GONE);
+                    displayModePanel.setAlpha(1f);
+                    displayModePanel.setTranslationX(0f);
+                }).start();
     }
     private Rational pipRatio() {
-        boolean portraitWindow = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
-        int width = portraitWindow ? inputHeight : inputWidth;
-        int height = portraitWindow ? inputWidth : inputHeight;
+        int width = inputWidth;
+        int height = inputHeight;
         double ratio = (double) width / height;
         if (ratio < 1d / 2.39d) return new Rational(100, 239);
         if (ratio > 2.39d) return new Rational(239, 100);

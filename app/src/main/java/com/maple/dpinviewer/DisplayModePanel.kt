@@ -5,14 +5,12 @@ import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -29,8 +27,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 
 class DisplayModePanel(
     context: Context,
-    private val onMode: Consumer<Boolean>,
-    private val onDismiss: Runnable
+    private val onMode: Consumer<Boolean>
 ) : FrameLayout(context) {
     private var stretch by mutableStateOf(false)
 
@@ -44,14 +41,7 @@ class DisplayModePanel(
                     insideMargin = PaddingValues(14.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("显示模式", fontSize = 17.sp)
-                            Button(onClick = { onDismiss.run() }) { Text("收起") }
-                        }
+                        Text("显示模式", fontSize = 17.sp)
                         Button(onClick = {
                             stretch = false
                             onMode.accept(false)
