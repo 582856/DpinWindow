@@ -76,6 +76,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
     private boolean activityStarted, powerSampling;
     private boolean bound, connected, desired, started, nativeMode, dpAttached, pendingIsland, windowFullscreen, smallWindowMode, stretchMode;
     private boolean replugging;
+    private int replugGeneration;
     /** Start the preview again after a relink; the relink kills the current stream. */
     private boolean autoStartAfterReplug;
     private int inputWidth = 1920, inputHeight = 1080, generation;
@@ -274,6 +275,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
     }
 
     private void startPreview() {
+        if (replugging) return;
         autoStartAfterReplug = false;
         if (!connected || !dpAttached || nativeMode) {
             showStatus(nativeMode ? "请先退出原厂 Pro" : "请先接入 DP 线", false);
@@ -288,6 +290,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
     }
 
     private void stopPreview() {
+        replugGeneration++;
         autoStartAfterReplug = false;
         desired = started = false;
         send(Protocol.STOP, null);
@@ -306,7 +309,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
     private void updateControl() {
         powerMonitor.state(connected, dpAttached, nativeMode);
         if (!desired || !connected || nativeMode) releaseVolumeRegistration();
-        controls.setPreview(desired, connected && dpAttached && !nativeMode);
+        controls.setPreview(desired, connected && dpAttached && !nativeMode && !replugging);
     }
 
     private void registerAppVolume() {
@@ -351,14 +354,35 @@ public final class MainActivity extends ComponentActivity implements TextureView
      * plain reconnect.
      */
     private void reconnectDp() {
-        if (replugging) return;
+        if (replugging || DpReplug.isRunning()) {
+            showStatus("DP 链路正在重协商，请稍候", false);
+            return;
+        }
+        if (nativeMode) {
+            showStatus("请先退出原厂 Pro", false);
+            return;
+        }
         replugging = true;
+        final int request = ++replugGeneration;
+        updateControl();
         showStatus("正在彻底断开 DP 链路…", false);
         new Thread(() -> {
-            final boolean ok = DpReplug.run();
+            final DpReplug.Result result = DpReplug.run();
             runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
                 replugging = false;
-                showStatus(ok ? "已重新协商 DP，正在重连…" : "硬断不可用（需 root），改用普通重连", false);
+                updateControl();
+                if (request != replugGeneration || nativeMode) return;
+                if (result == DpReplug.Result.BUSY) {
+                    showStatus("DP 链路正在重协商，请稍候", false);
+                    return;
+                }
+                if (result == DpReplug.Result.TIMED_OUT) {
+                    showStatus("DP 重协商超时，请稍后重连", true);
+                    return;
+                }
+                showStatus(result == DpReplug.Result.SUCCESS ? "已重新协商 DP，正在重连…"
+                        : "DP 重协商未完成，尝试普通重连", false);
                 autoStartAfterReplug = true;
                 connect();
             });
@@ -382,6 +406,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
                 showStatus("无法绑定米联服务", true);
             }
         } catch (RuntimeException error) {
+            autoStartAfterReplug = false;
             DebugLog.record(this, "BIND_EXCEPTION", error);
             showStatus(error.toString(), true);
         }
@@ -398,6 +423,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
                 volumeRegistrationFailed = false;
                 nativeMode = data.getBoolean("nativePro");
                 dpAttached = data.getBoolean("attached");
+                if (!dpAttached && windowFullscreen) setWindowFullscreen(false);
                 if (nativeMode || !dpAttached) desired = started = false;
                 updateControl();
                 showStatus(nativeMode ? "原厂 Pro 正在使用 DP，退出后可开始预览"
@@ -421,6 +447,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
                 break;
             case Protocol.CAPTURE_FAILURE:
                 desired = started = false;
+                if (windowFullscreen) setWindowFullscreen(false);
                 updateControl();
                 preview.setForeground(new ColorDrawable(Color.BLACK));
                 showStatus(data.getString("text"), true);
@@ -430,7 +457,10 @@ public final class MainActivity extends ComponentActivity implements TextureView
                 boolean valid = (code == 0 || code == 3) && width > 0 && height > 0;
                 controls.setSignal(valid ? "输入：" + width + " × " + height + " @ " + data.getInt("fps") + " Hz"
                         : "输入参数：等待有效 DP 信号");
-                if (!valid) preview.setForeground(new ColorDrawable(Color.BLACK));
+                if (!valid) {
+                    preview.setForeground(new ColorDrawable(Color.BLACK));
+                    if (windowFullscreen) setWindowFullscreen(false);
+                }
                 if (valid) preferences.edit().putInt("width", width).putInt("height", height).apply();
                 if ((code == 0 || code == 3) && width > 0 && height > 0
                         && (width != inputWidth || height != inputHeight)) {
@@ -454,7 +484,10 @@ public final class MainActivity extends ComponentActivity implements TextureView
                 desired = started = false;
                 updateControl();
                 preview.setForeground(new ColorDrawable(Color.BLACK));
-                if (nativeMode) autoStartAfterReplug = false;
+                if (nativeMode) {
+                    autoStartAfterReplug = false;
+                    replugGeneration++;
+                }
                 showStatus(nativeMode ? "已让出视频和音频给原厂 Pro"
                         : "原厂 Pro 已退出，点击开始预览", false);
                 break;
@@ -465,6 +498,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
                     preview.setForeground(new ColorDrawable(Color.BLACK));
                 }
                 if (!dpAttached) {
+                    if (windowFullscreen) setWindowFullscreen(false);
                     desired = false;
                     pendingIsland = false;
                     controls.setSignal("输入参数：等待 DP 信号");
@@ -486,7 +520,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
     private void publishSurface() {
         // Layout and service callbacks can arrive after onStop; resume only while visible.
         if (!activityStarted && !isInPictureInPictureMode()) return;
-        if (!desired || !connected || !dpAttached || nativeMode) return;
+        if (!desired || !connected || !dpAttached || nativeMode || replugging) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
         if (video.getVisibility() != View.VISIBLE) { video.setVisibility(View.VISIBLE); return; }
         if (!video.isAvailable() || videoSurface == null || !videoSurface.isValid()) return;
@@ -525,10 +559,9 @@ public final class MainActivity extends ComponentActivity implements TextureView
     }
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
         // TextureView resets the buffer to its layout size; DP capture requires the input timing.
-        texture.setDefaultBufferSize(inputWidth, inputHeight);
+        pinVideoBufferSize();
         Log.i("DpinViewer", "Preview layout " + width + "x" + height
                 + "; capture buffer " + inputWidth + "x" + inputHeight);
-        pinVideoBufferSize();
         fitVideo();
     }
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
@@ -573,6 +606,8 @@ public final class MainActivity extends ComponentActivity implements TextureView
         if (!isInPictureInPictureMode()) { send(Protocol.STOP, null); started = false; }
     }
     @Override protected void onDestroy() {
+        replugGeneration++;
+        autoStartAfterReplug = false;
         disconnect();
         super.onDestroy();
         if (videoSurface != null) videoSurface.release();
@@ -685,7 +720,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
      * stream size from getSurfaceSize.
      */
     private void pinVideoBufferSize() {
-        if (videoTexture == null) return;
+        if (isDestroyed() || videoTexture == null) return;
         videoTexture.setDefaultBufferSize(inputWidth, inputHeight);
     }
 

@@ -343,6 +343,7 @@ final class DpinBridge {
                     && (width != values[0] || height != values[1] || fps != values[2]);
             width = values[0]; height = values[1]; fps = values[2];
             format = values[3]; depth = values[4]; signalStatus = values[5];
+            publishSignal();
             if (!active) {
                 if (changed || (signalStatus != 0 && signalStatus != 3)) {
                     try { closeCapture(); }
@@ -350,7 +351,6 @@ final class DpinBridge {
                 }
                 return;
             }
-            publishSignal();
             try {
                 if (changed || ((signalStatus != 0 && signalStatus != 3) && configuring)) closeCapture();
                 if (signalStatus == 0 || signalStatus == 3) captureIfReady();

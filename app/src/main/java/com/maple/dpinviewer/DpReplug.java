@@ -13,36 +13,56 @@ package com.maple.dpinviewer;
  */
 final class DpReplug {
     static final String LOG = "/data/local/tmp/replug.log";
+    enum Result { SUCCESS, FAILED, BUSY, TIMED_OUT }
+    private static final java.util.concurrent.atomic.AtomicBoolean running =
+            new java.util.concurrent.atomic.AtomicBoolean();
 
     private static final String SCRIPT =
-            "echo \"--- $(date) replug (uid=$(id -u)) ---\" >> " + LOG + " 2>&1; "
+            "exec >> " + LOG + " 2>&1 || exit 1; "
+            + "echo \"--- $(date) replug (uid=$(id -u)) ---\"; "
             + "PT=/sys/class/typec/port0/port_type; "
-            + "if [ ! -e $PT ]; then echo \"no $PT\" >> " + LOG + "; exit 1; fi; "
-            + "echo \"before: $(cat $PT)\" >> " + LOG + "; "
-            + "echo source > $PT 2>>" + LOG + "; sleep 2; "
-            + "echo dual > $PT 2>>" + LOG + "; sleep 2; "
-            + "i=0; while [ $i -lt 5 ]; do case \"$(cat $PT)\" in *\"[dual]\"*) break;; esac; "
-            + "echo dual > $PT 2>>" + LOG + "; i=$((i+1)); sleep 1; done; "
-            + "echo \"after: $(cat $PT)\" >> " + LOG + "; echo ok";
+            + "role() { value=$(cat \"$PT\") || return 1; "
+            + "case \"$value\" in \"$1\"|*\"[$1]\"*) return 0;; *) return 1;; esac; }; "
+            + "role dual || exit 1; "
+            + "LOCK=/data/local/tmp/dpin-replug.lock; mkdir \"$LOCK\" || exit 2; "
+            + "pause() { sleep \"$1\" & sleeper=$!; wait \"$sleeper\"; status=$?; sleeper=; return $status; }; "
+            + "cleanup() { result=$?; trap - EXIT HUP INT TERM; kill \"$guard\" \"$sleeper\" 2>/dev/null; "
+            + "i=0; while ! role dual && [ $i -lt 5 ]; do "
+            + "if printf 'dual\\n' > \"$PT\" && role dual; then break; fi; "
+            + "i=$((i+1)); sleep 1; done; "
+            + "if ! role dual; then result=1; fi; rmdir \"$LOCK\"; exit $result; }; "
+            + "trap cleanup EXIT; trap 'exit 1' HUP INT TERM; "
+            // The root shell must restore dual even if the su client or Activity disappears.
+            + "parent=$$; (sleep 12; kill -TERM \"$parent\") & guard=$!; "
+            + "printf 'source\\n' > \"$PT\" && role source || exit 1; pause 2; "
+            + "printf 'dual\\n' > \"$PT\" || exit 1; pause 2; role dual || exit 1";
 
     private DpReplug() { }
 
     /** Blocking. Returns false when root is unavailable or the guest times out. */
-    static boolean run() {
+    static Result run() {
+        return run(new String[]{"su", "-c", SCRIPT}, 20000);
+    }
+
+    static boolean isRunning() { return running.get(); }
+
+    static Result run(String[] command, long timeoutMillis) {
+        if (!running.compareAndSet(false, true)) return Result.BUSY;
         Process process = null;
         try {
-            process = Runtime.getRuntime().exec(new String[]{"su", "-c", SCRIPT});
-            java.io.BufferedReader reader = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(process.getInputStream()));
-            StringBuilder out = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) out.append(line);
-            if (!process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)) return false;
-            return process.exitValue() == 0 && out.toString().trim().equals("ok");
+            process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            // Waiting before reading output keeps silent or blocked su requests bounded.
+            if (!process.waitFor(timeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS)) return Result.TIMED_OUT;
+            return process.exitValue() == 0 ? Result.SUCCESS
+                    : process.exitValue() == 2 ? Result.BUSY : Result.FAILED;
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return Result.FAILED;
         } catch (Exception error) {
-            return false;
+            return Result.FAILED;
         } finally {
-            if (process != null) process.destroy();
+            if (process != null && process.isAlive()) process.destroyForcibly();
+            running.set(false);
         }
     }
 }
