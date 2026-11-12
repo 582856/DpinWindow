@@ -75,6 +75,9 @@ public final class MainActivity extends ComponentActivity implements TextureView
     private boolean appVolumeSupported, volumeRegistrationFailed;
     private boolean activityStarted, powerSampling;
     private boolean bound, connected, desired, started, nativeMode, dpAttached, pendingIsland, windowFullscreen, smallWindowMode, stretchMode;
+    private boolean replugging;
+    /** Start the preview again after a relink; the relink kills the current stream. */
+    private boolean autoStartAfterReplug;
     private int inputWidth = 1920, inputHeight = 1080, generation;
 
     private final ServiceConnection connection = new ServiceConnection() {
@@ -152,7 +155,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
         controls = new MiuixControls(this, () -> {
             if (desired) stopPreview();
             else startPreview();
-        }, this::connect, color -> root.setBackgroundColor(color), BuildConfig.DEBUG ? this::exportDiagnostics : null);
+        }, this::reconnectDp, color -> root.setBackgroundColor(color), BuildConfig.DEBUG ? this::exportDiagnostics : null);
         powerMonitor = new PowerMonitor(this, controls::setPower);
         root.addView(controls);
         preview = new FrameLayout(this);
@@ -271,6 +274,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
     }
 
     private void startPreview() {
+        autoStartAfterReplug = false;
         if (!connected || !dpAttached || nativeMode) {
             showStatus(nativeMode ? "请先退出原厂 Pro" : "请先接入 DP 线", false);
             return;
@@ -284,6 +288,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
     }
 
     private void stopPreview() {
+        autoStartAfterReplug = false;
         desired = started = false;
         send(Protocol.STOP, null);
         preview.setForeground(new ColorDrawable(Color.BLACK));
@@ -334,6 +339,32 @@ public final class MainActivity extends ComponentActivity implements TextureView
         volumeRegistration = null;
     }
 
+    /**
+     * Reconnect button: relink DP first (same effect as unplugging the cable), then
+     * rebind and start the preview again.
+     *
+     * Only port_type is touched. Writing source drops the sink capability so DP
+     * alt-mode terminates; writing dual back rebuilds the link and the source
+     * renegotiates the video mode. power_role is left alone on purpose: forcing it
+     * to source turns the tablet into a power source and takes the USB data link
+     * down until the cable is unplugged by hand. Without root this falls back to a
+     * plain reconnect.
+     */
+    private void reconnectDp() {
+        if (replugging) return;
+        replugging = true;
+        showStatus("正在彻底断开 DP 链路…", false);
+        new Thread(() -> {
+            final boolean ok = DpReplug.run();
+            runOnUiThread(() -> {
+                replugging = false;
+                showStatus(ok ? "已重新协商 DP，正在重连…" : "硬断不可用（需 root），改用普通重连", false);
+                autoStartAfterReplug = true;
+                connect();
+            });
+        }, "dp-replug").start();
+    }
+
     private void connect() {
         disconnect();
         diagnosticFailure = false;
@@ -346,7 +377,10 @@ public final class MainActivity extends ComponentActivity implements TextureView
             // The visible caller passes camera capability to the bound MiLink process.
             bound = bindService(intent, connection, Context.BIND_AUTO_CREATE | Context.BIND_INCLUDE_CAPABILITIES);
             DebugLog.record(this, "BIND_RESULT bound=" + bound);
-            if (!bound) showStatus("无法绑定米联服务", true);
+            if (!bound) {
+                autoStartAfterReplug = false;
+                showStatus("无法绑定米联服务", true);
+            }
         } catch (RuntimeException error) {
             DebugLog.record(this, "BIND_EXCEPTION", error);
             showStatus(error.toString(), true);
@@ -368,7 +402,10 @@ public final class MainActivity extends ComponentActivity implements TextureView
                 updateControl();
                 showStatus(nativeMode ? "原厂 Pro 正在使用 DP，退出后可开始预览"
                         : dpAttached ? data.getString("text") : "请先接入 DP 线", false);
-                if (pendingIsland) startFromIsland();
+                if (autoStartAfterReplug && dpAttached && !nativeMode) {
+                    autoStartAfterReplug = false;
+                    startPreview();
+                } else if (pendingIsland) startFromIsland();
                 else if (desired) publishSurface();
                 break;
             case Protocol.DIAGNOSTIC_FAILURE:
@@ -411,6 +448,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
                 desired = started = false;
                 updateControl();
                 preview.setForeground(new ColorDrawable(Color.BLACK));
+                if (nativeMode) autoStartAfterReplug = false;
                 showStatus(nativeMode ? "已让出视频和音频给原厂 Pro"
                         : "原厂 Pro 已退出，点击开始预览", false);
                 break;
@@ -427,7 +465,12 @@ public final class MainActivity extends ComponentActivity implements TextureView
                     showStatus("请先接入 DP 线", false);
                 } else if (!desired && !nativeMode) showStatus("DP 线已接入，点击开始预览", false);
                 updateControl();
-                startFromIsland();
+                if (autoStartAfterReplug && dpAttached && !nativeMode) {
+                    autoStartAfterReplug = false;
+                    startPreview();
+                } else {
+                    startFromIsland();
+                }
                 break;
             default: break;
         }
@@ -441,6 +484,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
         if (video.getVisibility() != View.VISIBLE) { video.setVisibility(View.VISIBLE); return; }
         if (!video.isAvailable() || videoSurface == null || !videoSurface.isValid()) return;
+        pinVideoBufferSize();
         Bundle data = new Bundle();
         data.putParcelable("surface", videoSurface);
         data.putInt("width", inputWidth);
@@ -474,6 +518,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
         publishSurface();
     }
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
+        pinVideoBufferSize();
         fitVideo();
     }
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
@@ -612,6 +657,23 @@ public final class MainActivity extends ComponentActivity implements TextureView
             transform.postScale((float) viewWidth / viewHeight, (float) viewHeight / viewWidth,
                     viewWidth / 2f, viewHeight / 2f);
         video.setTransform(transform);
+        pinVideoBufferSize();
+        video.post(this::pinVideoBufferSize);
+    }
+
+    /**
+     * Pin the preview buffer to the input resolution.
+     *
+     * The DP camera does not scale: the stream size must match the DP input
+     * resolution, otherwise the incoming frames land in a mismatched buffer and the
+     * preview shows heavy block artifacts. TextureView resets defaultBufferSize to
+     * the view size whenever it is laid out, so re-assert it after every layout and
+     * once more before the Surface is handed over, since MiLink decides the camera
+     * stream size from getSurfaceSize.
+     */
+    private void pinVideoBufferSize() {
+        if (videoTexture == null) return;
+        videoTexture.setDefaultBufferSize(inputWidth, inputHeight);
     }
 
     private void showDisplayModePanel() {
