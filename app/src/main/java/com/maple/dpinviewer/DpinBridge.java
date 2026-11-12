@@ -523,9 +523,7 @@ final class DpinBridge {
                     // Camera 5 disables MIPI before link training, as in the native Pro startup.
                     captureIfReady();
                 } catch (Throwable error) {
-                    capturing = false;
-                    device.close();
-                    status("无法创建采集会话：" + rootMessage(error), true);
+                    captureFailed(device, "无法创建采集会话：" + rootMessage(error));
                 }
             }
             @Override public void onDisconnected(CameraDevice device) {
@@ -613,41 +611,60 @@ final class DpinBridge {
                             }
                             return chain.proceed();
                         }
-                        Object result = chain.proceed();
-                        if (active && ownsCamera(device)) {
-                            String detail = method.getName();
-                            if (method.getParameterCount() == 2) detail += " " + chain.getArg(1);
-                            String text = detail;
-                            worker.post(() -> {
-                                if (!active || !ownsCamera(device)) return;
-                                capturing = false;
-                                status("采集异常：" + text, true);
-                            });
+                        try {
+                            return chain.proceed();
+                        } finally {
+                            if (active && ownsCamera(device)) {
+                                String detail = method.getName();
+                                if (method.getParameterCount() == 2) detail += " " + chain.getArg(1);
+                                captureFailed(device, "采集异常：" + detail);
+                            }
                         }
-                        return result;
                     });
                 }
             } catch (Throwable error) { Log.w(TAG, "Optional capture diagnostics unavailable", error); }
         }
     }
 
+    private void captureFailed(CameraDevice device, String text) {
+        worker.post(() -> {
+            if (!active || !ownsCamera(device)) return;
+            active = false;
+            try { closeCapture(); }
+            catch (Exception error) { Log.w(TAG, "Failed capture cleanup", error); }
+            releaseAudio();
+            connectionState();
+            Log.e(TAG, text);
+            Bundle data = new Bundle();
+            data.putString("text", text + "，请重新开始预览");
+            send(Protocol.CAPTURE_FAILURE, data);
+        });
+    }
+
     private void closeCapture() throws Exception {
         captureGeneration++;
         if (currentDevice != null) retiredDevice = currentDevice;
-        if (audio != null && audioConnected) symbols.call(Key.AUDIO_STOP, audio);
-        if (camera != null && (capturing || currentDevice != null)) symbols.call(Key.CAMERA_CLOSE, camera);
-        if (capturing) {
-            // Back-to-back MIPI toggles can report an invalid transient input timing.
-            captureAllowedAt = SystemClock.elapsedRealtime() + 1000;
+        boolean hadCapture = capturing || currentDevice != null;
+        try {
+            try {
+                if (audio != null && audioConnected) symbols.call(Key.AUDIO_STOP, audio);
+            } finally {
+                if (camera != null && hadCapture) symbols.call(Key.CAMERA_CLOSE, camera);
+            }
+        } finally {
+            if (hadCapture) {
+                // Back-to-back MIPI toggles can report an invalid transient input timing.
+                captureAllowedAt = SystemClock.elapsedRealtime() + 1000;
+            }
+            capturing = false;
+            configuring = false;
+            replacingSurface = false;
+            paused = false;
+            captureSession = null;
+            previewRequest = null;
+            frameCallback = null;
+            currentDevice = null;
         }
-        capturing = false;
-        configuring = false;
-        replacingSurface = false;
-        paused = false;
-        captureSession = null;
-        previewRequest = null;
-        frameCallback = null;
-        currentDevice = null;
     }
 
     private void stop() {
@@ -658,7 +675,11 @@ final class DpinBridge {
             else closeCapture();
             paused = true;
             if (audio != null && audioConnected) symbols.call(Key.AUDIO_STOP, audio);
-        } catch (Throwable error) { Log.e(TAG, "DP cleanup failed", error); }
+        } catch (Throwable error) {
+            Log.e(TAG, "DP cleanup failed", error);
+            try { closeCapture(); }
+            catch (Exception cleanup) { Log.w(TAG, "Closed capture cleanup failed", cleanup); }
+        }
         releaseAudio();
         // Power cycling the receiver can leave an attached source unable to renegotiate.
     }

@@ -187,7 +187,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
         });
         video.setOnTouchListener((view, event) -> taps.onTouchEvent(event));
         preview.setOnTouchListener((view, event) -> taps.onTouchEvent(event));
-        preview.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        preview.addView(video, new FrameLayout.LayoutParams(inputWidth, inputHeight, Gravity.CENTER));
         displayModePanel = new DisplayModePanel(this,
                 stretch -> {
                     stretchMode = stretch;
@@ -382,6 +382,12 @@ public final class MainActivity extends ComponentActivity implements TextureView
             case Protocol.STATUS:
                 showStatus(data.getString("text"), data.getBoolean("error"));
                 break;
+            case Protocol.CAPTURE_FAILURE:
+                desired = started = false;
+                updateControl();
+                preview.setForeground(new ColorDrawable(Color.BLACK));
+                showStatus(data.getString("text"), true);
+                break;
             case Protocol.SIGNAL:
                 int width = data.getInt("width"), height = data.getInt("height"), code = data.getInt("signal");
                 boolean valid = (code == 0 || code == 3) && width > 0 && height > 0;
@@ -441,6 +447,7 @@ public final class MainActivity extends ComponentActivity implements TextureView
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
         if (video.getVisibility() != View.VISIBLE) { video.setVisibility(View.VISIBLE); return; }
         if (!video.isAvailable() || videoSurface == null || !videoSurface.isValid()) return;
+        videoTexture.setDefaultBufferSize(inputWidth, inputHeight);
         Bundle data = new Bundle();
         data.putParcelable("surface", videoSurface);
         data.putInt("width", inputWidth);
@@ -466,14 +473,18 @@ public final class MainActivity extends ComponentActivity implements TextureView
     @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
         if (videoTexture == null) {
             videoTexture = texture;
-            videoTexture.setDefaultBufferSize(inputWidth, inputHeight);
             videoSurface = new Surface(videoTexture);
             generation++;
         } else if (videoTexture != texture) video.setSurfaceTexture(videoTexture);
+        videoTexture.setDefaultBufferSize(inputWidth, inputHeight);
         fitVideo();
         publishSurface();
     }
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
+        // TextureView resets the buffer to its layout size; DP capture requires the input timing.
+        texture.setDefaultBufferSize(inputWidth, inputHeight);
+        Log.i("DpinViewer", "Preview layout " + width + "x" + height
+                + "; capture buffer " + inputWidth + "x" + inputHeight);
         fitVideo();
     }
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
@@ -599,10 +610,13 @@ public final class MainActivity extends ComponentActivity implements TextureView
             fitHeight = (int) Math.round(inputHeight * scale);
         }
         // Do not loop if the system clamps or rejects the same requested size.
-        if (params.width != fitWidth || params.height != fitHeight) {
-            params.width = fitWidth; params.height = fitHeight;
+        if (params.width != inputWidth || params.height != inputHeight) {
+            params.width = inputWidth; params.height = inputHeight;
             video.setLayoutParams(params);
         }
+        // Keep TextureView's layout at the source size so framework updates cannot resize capture buffers.
+        video.setScaleX((float) fitWidth / inputWidth);
+        video.setScaleY((float) fitHeight / inputHeight);
         int viewWidth = video.getWidth(), viewHeight = video.getHeight();
         if (viewWidth <= 0 || viewHeight <= 0) return;
         // DP pixels already have their source orientation; undo Camera2's sensor transform.
